@@ -1,23 +1,37 @@
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'screens/home_shell.dart';
 import 'screens/login_screen.dart';
+import 'services/push_notification_service.dart';
 import 'state/driver_app_controller.dart';
 import 'theme/app_theme.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setPreferredOrientations([
     DeviceOrientation.portraitUp,
     DeviceOrientation.portraitDown,
   ]);
-  runApp(const GlceerDriverApp());
+
+  // Push notifications are optional: the app still works (with polling) if
+  // Firebase can't start.
+  PushNotificationService? push;
+  try {
+    await Firebase.initializeApp();
+    push = PushNotificationService();
+  } catch (e) {
+    debugPrint('Firebase not available, push notifications off: $e');
+  }
+
+  runApp(GlceerDriverApp(push: push));
 }
 
 class GlceerDriverApp extends StatefulWidget {
-  const GlceerDriverApp({super.key, this.controller});
+  const GlceerDriverApp({super.key, this.controller, this.push});
 
   final DriverAppController? controller;
+  final PushNotificationService? push;
 
   @override
   State<GlceerDriverApp> createState() => _GlceerDriverAppState();
@@ -30,6 +44,7 @@ class _GlceerDriverAppState extends State<GlceerDriverApp> {
   void initState() {
     super.initState();
     _controller = widget.controller ?? DriverAppController();
+    _controller.attachPush(widget.push);
     _controller.init();
   }
 

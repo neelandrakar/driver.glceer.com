@@ -4,6 +4,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/demo_seed.dart';
 import '../models/driver_models.dart';
 import '../services/driver_api_service.dart';
+import '../services/push_notification_service.dart';
 
 enum AppTab { received, accepted, past, account }
 
@@ -85,6 +86,45 @@ class DriverAppController extends ChangeNotifier {
   String get toastMessage => _toastMessage;
   bool get hasToast => _toastMessage.isNotEmpty;
 
+  PushNotificationService? _push;
+
+  /// Set from main() when Firebase started; null in tests and demo builds.
+  void attachPush(PushNotificationService? push) {
+    _push = push;
+  }
+
+  /// Sends this phone's push token to the backend so the driver gets
+  /// "new order" notifications. Never blocks or fails login.
+  Future<void> _registerPushToken() async {
+    final push = _push;
+    if (push == null || _demoMode || !_loggedIn) return;
+    await push.start(
+      onToken: (token) async {
+        if (!_loggedIn || _demoMode) return;
+        try {
+          await _api.saveFcmToken(token);
+        } catch (_) {}
+      },
+      onNewOrder: (orderId) {
+        if (!_loggedIn || _demoMode) return;
+        showToast(orderId == null ? 'New order' : 'New order #GLC$orderId');
+        unawaited(_pollOrdersSilently());
+      },
+      onOpened: (orderId) {
+        if (!_loggedIn || _demoMode) return;
+        _tab = AppTab.received;
+        _detailOrderId = null;
+        notifyListeners();
+        unawaited(_pollOrdersSilently());
+      },
+    );
+    final token = await push.requestPermissionAndGetToken();
+    if (token == null || !_loggedIn) return;
+    try {
+      await _api.saveFcmToken(token);
+    } catch (_) {}
+  }
+
   Future<void> init() async {
     if (_initialized) return;
     final prefs = await SharedPreferences.getInstance();
@@ -104,6 +144,7 @@ class DriverAppController extends ChangeNotifier {
       if (_loggedIn) {
         unawaited(refreshDashboardAndArea(silent: true));
         _startPolling();
+        unawaited(_registerPushToken());
       }
     } else if (savedDemo) {
       _demoMode = true;
@@ -168,6 +209,7 @@ class DriverAppController extends ChangeNotifier {
 
       await refreshAllOrders();
       _startPolling();
+      unawaited(_registerPushToken());
       showToast('Welcome, ${_driver.name}');
       return true;
     } catch (e) {
@@ -572,6 +614,11 @@ class DriverAppController extends ChangeNotifier {
       } catch (_) {
         // Proceed with local session clear even if token is already invalid.
       }
+    }
+    // The server clears the saved token on logout; also drop it on the phone
+    // so the next driver who logs in here gets a fresh one.
+    if (!_demoMode) {
+      unawaited(_push?.deleteToken());
     }
 
     _loggedIn = false;

@@ -177,6 +177,11 @@ class DriverApiService {
     _token = null;
   }
 
+  /// Saves this phone's Firebase push token for "new order" notifications.
+  Future<void> saveFcmToken(String fcmToken) async {
+    await _request('POST', '/fcm-token', body: {'fcm_token': fcmToken});
+  }
+
   // =========================
   // PROFILE / STATUS / LOCATION / DASHBOARD
   // =========================
