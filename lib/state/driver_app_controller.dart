@@ -337,6 +337,13 @@ class DriverAppController extends ChangeNotifier {
         await _api.acceptOrder(order.apiId);
         await refreshAllOrders();
         showToast('Order #${order.displayId} accepted');
+      } on ApiException catch (e) {
+        showToast(e.message);
+        // 409: another driver accepted it first. 403: no longer eligible.
+        // Either way the order should leave this driver's list.
+        if (e.statusCode == 409 || e.statusCode == 403) {
+          await _refreshAfterStaleOrder();
+        }
       } catch (e) {
         showToast(e.toString());
       } finally {
@@ -361,6 +368,14 @@ class DriverAppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _refreshAfterStaleOrder() async {
+    try {
+      await refreshAllOrders();
+    } catch (_) {
+      // The next background poll will catch up.
+    }
+  }
+
   Future<void> rejectCurrentOrder({String? reason}) async {
     final order = currentReceivedOrder;
     if (order == null || _busy) return;
@@ -372,6 +387,11 @@ class DriverAppController extends ChangeNotifier {
         await _api.rejectOrder(order.apiId, reason: reason);
         await refreshAllOrders();
         showToast('Order #${order.displayId} declined');
+      } on ApiException catch (e) {
+        showToast(e.message);
+        if (e.statusCode == 409) {
+          await _refreshAfterStaleOrder();
+        }
       } catch (e) {
         showToast(e.toString());
       } finally {
@@ -596,7 +616,9 @@ class DriverAppController extends ChangeNotifier {
     if (!enablePolling || _demoMode || !_loggedIn) return;
     _pollTimer?.cancel();
     _pollTimer = Timer.periodic(
-      const Duration(seconds: 25),
+      // Every eligible driver sees open orders; refresh often so a taken
+      // order disappears quickly and new ones show up fast.
+      const Duration(seconds: 10),
       (_) => _pollOrdersSilently(),
     );
   }
