@@ -49,11 +49,6 @@ class _ReturnOrderSheetState extends State<ReturnOrderSheet> {
       desc: 'Address does not match / unreachable location',
     ),
     ReturnReasonOption(
-      code: 'payment_issue',
-      title: 'Payment issue',
-      desc: 'Customer unable to pay on delivery',
-    ),
-    ReturnReasonOption(
       code: 'other',
       title: 'Other',
       desc: 'Any other reason',
