@@ -8,8 +8,36 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glceer_driver/main.dart';
 import 'package:glceer_driver/models/driver_models.dart';
+import 'package:geolocator/geolocator.dart' show Position;
 import 'package:glceer_driver/services/driver_api_service.dart';
+import 'package:glceer_driver/services/location_service.dart';
 import 'package:glceer_driver/state/driver_app_controller.dart';
+
+
+/// Fixed GPS position for tests (no real location plugin in widget tests).
+class FakeLocationService extends LocationService {
+  static final _position = Position(
+    latitude: 22.5809,
+    longitude: 88.4813,
+    timestamp: DateTime(2026, 12, 11),
+    accuracy: 5,
+    altitude: 0,
+    altitudeAccuracy: 0,
+    heading: 0,
+    headingAccuracy: 0,
+    speed: 0,
+    speedAccuracy: 0,
+  );
+
+  @override
+  Future<LocationResult> currentPosition({
+    Duration timeout = const Duration(seconds: 15),
+  }) async =>
+      LocationResult.ok(_position);
+
+  @override
+  Future<Position?> quietPosition() async => _position;
+}
 
 void main() {
   setUpAll(() {
@@ -242,6 +270,13 @@ void main() {
         );
       }
 
+      if (req.method == 'POST' && path.endsWith('/update-location')) {
+        return http.Response(
+          jsonEncode({'success': true, 'message': 'Location updated successfully'}),
+          200,
+        );
+      }
+
       if (req.method == 'POST' && path.endsWith('/toggle-online')) {
         isOnline = isOnline == 1 ? 0 : 1;
         return http.Response(
@@ -313,6 +348,7 @@ void main() {
 
     final controller = DriverAppController(
       apiService: DriverApiService(client: mockClient),
+      locationService: FakeLocationService(),
       enablePolling: false,
     );
     await tester.pumpWidget(GlceerDriverApp(controller: controller));
@@ -804,6 +840,7 @@ void main() {
 
     final controller = DriverAppController(
       apiService: DriverApiService(client: mockClient),
+      locationService: FakeLocationService(),
       enablePolling: false,
     );
     await tester.pumpWidget(GlceerDriverApp(controller: controller));

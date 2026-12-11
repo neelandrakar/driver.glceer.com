@@ -4,22 +4,34 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/demo_seed.dart';
 import '../models/driver_models.dart';
 import '../services/driver_api_service.dart';
+import '../services/location_service.dart';
 import '../services/push_notification_service.dart';
+import 'package:geolocator/geolocator.dart' show Position;
 
 enum AppTab { received, accepted, past, account }
 
 class DriverAppController extends ChangeNotifier {
   DriverAppController({
     DriverApiService? apiService,
+    LocationService? locationService,
     this.enablePolling = true,
-  }) : _api = apiService ?? DriverApiService();
+  })  : _api = apiService ?? DriverApiService(),
+        _location = locationService ?? LocationService();
 
   static const _kTokenKey = 'glceer_driver_jwt';
   static const _kBaseUrlKey = 'glceer_driver_api_url';
   static const _kDemoLoggedInKey = 'glceer_driver_demo_logged_in';
 
   final DriverApiService _api;
+  final LocationService _location;
   final bool enablePolling;
+
+  // GPS: sent when going online, when the app comes back to the screen, every
+  // 5 minutes while online with the app open, and on deliver/return. Nothing
+  // is sent in the background.
+  static const _locationRefreshInterval = Duration(minutes: 5);
+  Timer? _locationTimer;
+  bool _togglingOnline = false;
 
   bool _initialized = false;
   bool _loggedIn = false;
@@ -125,6 +137,70 @@ class DriverAppController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _sendLocation(Position p) async {
+    await _api.updateLocation(
+      p.latitude,
+      p.longitude,
+      accuracy: p.accuracy,
+      speed: p.speed,
+      heading: p.heading,
+    );
+  }
+
+  /// Sends the position without prompting; does nothing if offline, in demo
+  /// mode, or location permission isn't granted yet.
+  Future<void> _refreshLocationQuietly() async {
+    if (!_loggedIn || _demoMode || !_driver.isOnline) return;
+    final position = await _location.quietPosition();
+    if (position == null || !_loggedIn) return;
+    try {
+      await _sendLocation(position);
+    } catch (_) {}
+  }
+
+  void _startLocationTimer() {
+    _locationTimer?.cancel();
+    // enablePolling=false (tests) turns off all background timers.
+    if (!enablePolling || !_loggedIn || _demoMode || !_driver.isOnline) return;
+    _locationTimer = Timer.periodic(
+      _locationRefreshInterval,
+      (_) => unawaited(_refreshLocationQuietly()),
+    );
+  }
+
+  void _stopLocationTimer() {
+    _locationTimer?.cancel();
+    _locationTimer = null;
+  }
+
+  /// Location upkeep after login / app start, once the profile is loaded.
+  void _resumeLocationIfOnline() {
+    if (!_driver.isOnline) return;
+    unawaited(_refreshLocationQuietly());
+    _startLocationTimer();
+  }
+
+  /// App came back to the screen (e.g. from a new-order notification).
+  void onAppResumed() {
+    if (!_loggedIn || _demoMode) return;
+    _resumeLocationIfOnline();
+    unawaited(_pollOrdersSilently());
+  }
+
+  /// App went to the background: no GPS while it's not on screen.
+  void onAppPaused() {
+    _stopLocationTimer();
+  }
+
+  /// Best-effort position for deliver/return records; never blocks the action.
+  Future<void> _recordLocationForOrderAction() async {
+    final position = await _location.quietPosition();
+    if (position == null) return;
+    try {
+      await _sendLocation(position);
+    } catch (_) {}
+  }
+
   Future<void> init() async {
     if (_initialized) return;
     final prefs = await SharedPreferences.getInstance();
@@ -145,6 +221,7 @@ class DriverAppController extends ChangeNotifier {
         unawaited(refreshDashboardAndArea(silent: true));
         _startPolling();
         unawaited(_registerPushToken());
+        _resumeLocationIfOnline();
       }
     } else if (savedDemo) {
       _demoMode = true;
@@ -210,6 +287,7 @@ class DriverAppController extends ChangeNotifier {
       await refreshAllOrders();
       _startPolling();
       unawaited(_registerPushToken());
+      _resumeLocationIfOnline();
       showToast('Welcome, ${_driver.name}');
       return true;
     } catch (e) {
@@ -505,6 +583,7 @@ class DriverAppController extends ChangeNotifier {
       notifyListeners();
       try {
         await _api.verifyDeliveryOtp(order.apiId, otp);
+        await _recordLocationForOrderAction();
         await _api.markDelivered(order.apiId);
         await refreshAllOrders();
         _detailOrderId = null;
@@ -563,6 +642,7 @@ class DriverAppController extends ChangeNotifier {
     _busy = true;
     notifyListeners();
     try {
+      await _recordLocationForOrderAction();
       await _api.returnOrder(
         apiId,
         reasonCode: reasonCode,
@@ -588,13 +668,36 @@ class DriverAppController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (_togglingOnline) return;
+    final goingOnline = !_driver.isOnline;
+    _togglingOnline = true;
+    _busy = true;
+    notifyListeners();
     try {
-      final online = await _api.toggleOnline();
+      if (goingOnline) {
+        // Location is required to go online: without it the driver can't see
+        // any orders in their area.
+        final result = await _location.currentPosition();
+        if (!result.ok) {
+          showToast(result.error!);
+          return;
+        }
+        await _sendLocation(result.position!);
+      }
+      final online = await _api.toggleOnline(isOnline: goingOnline);
       _driver = _driver.copyWith(isOnline: online);
+      if (online) {
+        _startLocationTimer();
+      } else {
+        _stopLocationTimer();
+      }
       showToast(online ? 'You are now online' : 'You are now offline');
-      notifyListeners();
     } catch (e) {
       showToast(e.toString());
+    } finally {
+      _togglingOnline = false;
+      _busy = false;
+      notifyListeners();
     }
   }
 
@@ -608,6 +711,7 @@ class DriverAppController extends ChangeNotifier {
 
   Future<void> logout({bool callServer = true}) async {
     _stopPolling();
+    _stopLocationTimer();
     if (!_demoMode && callServer && (_api.token?.isNotEmpty ?? false)) {
       try {
         await _api.logout();
@@ -705,6 +809,7 @@ class DriverAppController extends ChangeNotifier {
   @override
   void dispose() {
     _stopPolling();
+    _stopLocationTimer();
     _toastTimer?.cancel();
     super.dispose();
   }

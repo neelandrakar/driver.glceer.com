@@ -37,7 +37,8 @@ class GlceerDriverApp extends StatefulWidget {
   State<GlceerDriverApp> createState() => _GlceerDriverAppState();
 }
 
-class _GlceerDriverAppState extends State<GlceerDriverApp> {
+class _GlceerDriverAppState extends State<GlceerDriverApp>
+    with WidgetsBindingObserver {
   late final DriverAppController _controller;
 
   @override
@@ -46,10 +47,21 @@ class _GlceerDriverAppState extends State<GlceerDriverApp> {
     _controller = widget.controller ?? DriverAppController();
     _controller.attachPush(widget.push);
     _controller.init();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      _controller.onAppResumed();
+    } else if (state == AppLifecycleState.paused) {
+      _controller.onAppPaused();
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     if (widget.controller == null) {
       _controller.dispose();
     }
